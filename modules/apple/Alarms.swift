@@ -127,7 +127,9 @@ enum Alarms {
 
         let tint = Color.accentColor
         let text = { (s: String) in LocalizedStringResource(String.LocalizationValue(s)) }
-        let snoozeButton = AlarmButton(text: text("Snooze"), textColor: tint, systemImageName: "zzz")
+        // The system fills Snooze and Resume with the tint, so their labels are white: in
+        // the tint itself they are the fill's own colour and the button shows as a blank pill.
+        let snoozeButton = AlarmButton(text: text("Snooze"), textColor: .white, systemImageName: "zzz")
         let alert: AlarmPresentation.Alert
         if #available(iOS 26.1, *) {
             alert = .init(title: text(title), secondaryButton: snoozeButton, secondaryButtonBehavior: .countdown)
@@ -141,7 +143,7 @@ enum Alarms {
             alert: alert,
             countdown: .init(title: text(title)),
             paused: .init(title: text(title),
-                          resumeButton: AlarmButton(text: text("Resume"), textColor: tint, systemImageName: "play.fill")))
+                          resumeButton: AlarmButton(text: text("Resume"), textColor: .white, systemImageName: "play.fill")))
         let attributes = AlarmAttributes<ExactAlarmMetadata>(presentation: presentation, metadata: ExactAlarmMetadata(), tintColor: tint)
         let configuration = AlarmManager.AlarmConfiguration<ExactAlarmMetadata>(
             countdownDuration: .init(preAlert: nil, postAlert: snooze),
