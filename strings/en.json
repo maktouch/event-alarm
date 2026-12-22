@@ -1,0 +1,6 @@
+{
+  "alarmsPurpose": "Rings when it is time to leave for an event, even with the phone on silent.",
+  "calendarPurpose": "Reads your events so you can choose which ones ring an alarm.",
+  "locationPurpose": "Sets where you leave from, to estimate travel time to an event.",
+  "notificationsPurpose": "Tells you when a calendar change means an alarm needs updating."
+}

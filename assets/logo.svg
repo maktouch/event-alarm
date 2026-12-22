@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF9F0A"/>
+      <stop offset="1" stop-color="#FF453A"/>
+    </linearGradient>
+    <linearGradient id="ink" gradientUnits="userSpaceOnUse" x1="0" y1="410" x2="0" y2="770">
+      <stop offset="0" stop-color="#FF8A1F"/>
+      <stop offset="1" stop-color="#FF453A"/>
+    </linearGradient>
+    <clipPath id="page"><rect x="202" y="212" width="620" height="620" rx="132"/></clipPath>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- the calendar page -->
+  <rect x="202" y="236" width="620" height="620" rx="132" fill="#7A1408" opacity="0.18"/>
+  <g clip-path="url(#page)">
+    <rect x="202" y="212" width="620" height="620" fill="#FFFFFF"/>
+    <rect x="202" y="212" width="620" height="150" fill="#1C1C1E"/>
+  </g>
+  <!-- its two rings -->
+  <rect x="352" y="150" width="56" height="150" rx="28" fill="#FFFFFF"/>
+  <rect x="616" y="150" width="56" height="150" rx="28" fill="#FFFFFF"/>
+  <!-- the alarm clock on it -->
+  <g fill="none" stroke="url(#ink)" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="512" cy="606" r="138" stroke-width="46"/>
+    <path d="M512 606 V522 M512 606 L572 642" stroke-width="40"/>
+    <path d="M352 494 A196 196 0 0 1 420 433" stroke-width="46"/>
+    <path d="M604 433 A196 196 0 0 1 672 494" stroke-width="46"/>
+  </g>
+</svg>

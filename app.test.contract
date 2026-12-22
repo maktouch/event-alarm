@@ -1,0 +1,179 @@
+// The web has no calendar and no alarms, so its tests (`on web`) run on app.ts's sample
+// events: Boxing today and in a week, Gym six mornings, Lunch (no location), Dentist, a
+// birthday. A test cannot answer a permission prompt, so the iPhone's tests here stop at
+// it; tests/granted.test.contract carries on past it (README: Checks).
+epoch "2026-09-15T15:00:00Z"
+time-zone "America/Toronto"
+
+test "an event with a location rings at its start, minus travel time, minus the time to get ready" on web
+  clock +1000
+  clock data
+  expect text "summary" == "9 alarms in the next two weeks."
+  expect state synced.scheduled == 9
+  tap "ev-boxing-0"
+  clock settle
+  expect text "event-title" == "Boxing"
+  expect text "starts" == "Today at 6:00 PM"
+  expect text "leave-at" == "Today at 5:30 PM"
+  expect text "travel-label" == "20 min, the default"
+  expect text "why" == "On because this event has a location."
+
+test "one event of a series is turned off alone, then the whole series" on web
+  tap "ev-gym-1"
+  clock settle
+  tap "alarm-on"
+  clock data
+  expect state agenda.count == 8
+  expect tree missing "leave-at"
+  back
+  clock settle
+  tap "ev-gym-3"
+  clock settle
+  expect text "leave-at" == "Sep 18, 2026 at 6:30 AM"
+  tap "series-on"
+  clock data
+  expect state agenda.count == 3
+  expect tree missing "leave-at"
+  reload
+  expect state agenda.count == 3
+
+test "an event with no location rings once turned on, and takes a travel time set by hand" on web
+  tap "ev-lunch"
+  clock settle
+  expect tree missing "leave-at"
+  tap "alarm-on"
+  clock data
+  expect text "leave-at" == "Tomorrow at 12:20 PM"
+  expect text "travel-label" == "None"
+  expect text "why" == "Set for this event only."
+  type "travel" "30"
+  clock data
+  expect text "leave-at" == "Tomorrow at 11:50 AM"
+  expect text "travel-label" == "30 min, set by you"
+
+test "the time to get ready moves every alarm; automatic off leaves only those set by hand" on web
+  tap "open-settings"
+  clock settle
+  type "buffer" "30"
+  clock data
+  expect state cfg.bufferMin == 30
+  tap "auto"
+  clock data
+  expect state agenda.count == 0
+  tap "auto"
+  clock data
+  back
+  clock settle
+  expect text "summary" == "9 alarms in the next two weeks."
+  tap "ev-boxing-0"
+  clock settle
+  expect text "leave-at" == "Today at 5:10 PM"
+  expect text "buffer-label" == "30 min"
+  reload
+  expect state cfg.bufferMin == 30
+
+test "Alarms lists only the events that ring; an all-day event cannot" on web
+  tap "show-alarms"
+  expect tree missing "ev-lunch"
+  expect tree has "ev-boxing-0"
+  tap "show-all"
+  tap "ev-birthday"
+  clock settle
+  expect disabled "alarm-on"
+  expect text "why" == "An all-day event has no time to leave for."
+
+test "a calendar turned off takes its events and alarms with it, and so does an account" on web
+  clock +1000
+  clock data
+  expect state synced.scheduled == 9
+  tap "open-settings"
+  clock settle
+  expect text "calendars-shown" == "All"
+  tap "open-calendars"
+  clock settle
+  tap "cal-fitness"
+  clock data
+  expect state agenda.count == 1
+  expect state cals.shown == 2
+  clock +1000
+  clock data
+  expect state synced.cancelled == 8
+  reload
+  expect state agenda.count == 1
+  expect state cals.accounts.0 .calendars.0 .on == false
+  tap "account-iCloud"
+  clock data
+  expect state agenda.count == 0
+  expect tree missing "cal-home"
+  expect text "account-note-iCloud" == "Events from this account are not shown and ring no alarm."
+  tap "account-iCloud"
+  clock data
+  tap "cal-fitness"
+  clock data
+  expect state agenda.count == 9
+  back
+  clock settle
+  expect text "calendars-shown" == "All"
+  back
+  clock settle
+  expect tree has "ev-gym-1"
+
+test "an alarm whose time has passed says to leave now" on web
+  epoch "2026-09-15T21:45:00Z"
+  expect state agenda.count == 8
+  tap "ev-boxing-0"
+  clock settle
+  expect text "leave-at" == "Time has passed"
+
+test "Refresh reads the calendar again and leaves the alarms as planned" on web
+  clock +1000
+  clock data
+  expect state synced.scheduled == 9
+  tap "refresh"
+  clock data
+  expect state synced.ok == true
+  expect state synced.scheduled == 0
+  expect state synced.cancelled == 0
+  expect text "summary" == "9 alarms in the next two weeks."
+
+test "a new sound sets every alarm again" on web
+  clock +1000
+  clock data
+  expect state synced.scheduled == 9
+  tap "open-settings"
+  clock settle
+  type "sound" "bell"
+  clock data
+  clock +1000
+  clock data
+  expect state synced.cancelled == 9
+  expect state synced.scheduled == 9
+
+test "settings are kept across a relaunch"
+  tap "open-settings"
+  clock settle
+  type "buffer" "15"
+  clock data
+  type "snooze" "9"
+  clock data
+  type "default-travel" "30"
+  clock data
+  type "mode" "walk"
+  clock data
+  type "sound" "chime"
+  clock data
+  expect text "home-label" == "Not set"
+  reload
+  expect state cfg.bufferMin == 15
+  expect state cfg.snoozeMin == 9
+  expect state cfg.defaultTravelMin == 30
+  expect state cfg.mode == "walk"
+  expect state cfg.sound == "chime"
+  expect text "setup-note" == "Until you set it, travel time is 30 min."
+
+test "an iPhone asks for the calendar and alarms before it shows any event" on ios
+  expect tree has "allow-calendar"
+  expect tree has "allow-alarms"
+  expect text "none" == "Your events appear here once the calendar is allowed."
+  expect text "summary" == "No alarms are planned in the next two weeks."
+  expect state agenda.demo == false

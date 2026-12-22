@@ -1,0 +1,30 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "event-alarm",
+      "dependencies": {
+        "@exact/alarms": "file:/Users/maktouch/Developer/exact/packages/alarms",
+        "@exact/background": "file:/Users/maktouch/Developer/exact/packages/background",
+        "@exact/calendar": "file:/Users/maktouch/Developer/exact/packages/calendar",
+        "@exact/geocoding": "file:/Users/maktouch/Developer/exact/packages/geocoding",
+        "@exact/geolocation": "file:/Users/maktouch/Developer/exact/packages/geolocation",
+        "@exact/notifications": "file:/Users/maktouch/Developer/exact/packages/notifications",
+      },
+    },
+  },
+  "packages": {
+    "@exact/alarms": ["@exact/alarms@file:../exact/packages/alarms", {}],
+
+    "@exact/background": ["@exact/background@file:../exact/packages/background", {}],
+
+    "@exact/calendar": ["@exact/calendar@file:../exact/packages/calendar", {}],
+
+    "@exact/geocoding": ["@exact/geocoding@file:../exact/packages/geocoding", {}],
+
+    "@exact/geolocation": ["@exact/geolocation@file:../exact/packages/geolocation", {}],
+
+    "@exact/notifications": ["@exact/notifications@file:../exact/packages/notifications", {}],
+  }
+}

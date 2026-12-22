@@ -1,0 +1,40 @@
+{
+  "$schema": "../exact/scripts/app.schema.json",
+  "name": "Event Alarm",
+  "short_name": "Event Alarm",
+  "id": "com.maktouch.eventalarm",
+  "start_url": "/",
+  "display": "standalone",
+  "app": {
+    "id": "com.maktouch.eventalarm",
+    "name": "Event Alarm"
+  },
+  "host": {
+    "web": {},
+    "ios": {
+      "minimumOS": "26.0",
+      "deviceFamily": [
+        "iphone"
+      ],
+      "launchImage": {
+        "src": "assets/launch.png",
+        "width": 96
+      }
+    }
+  },
+  "deploy": {
+    "store": {
+      "web": "0",
+      "ios": "0"
+    }
+  },
+  "theme_color": "#FF6B2C",
+  "background_color": "#F2F2F7",
+  "icons": [
+    {
+      "src": "assets/icon-1024.png",
+      "sizes": "1024x1024",
+      "type": "image/png"
+    }
+  ]
+}

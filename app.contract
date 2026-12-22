@@ -1,0 +1,462 @@
+// Event Alarm: the calendar's upcoming events, and which of them ring an alarm when it
+// is time to leave. app.ts reads the calendar, keeps the rules and sets the alarms; this
+// file is the view. An alarm is planned for start - travel time - the get-ready buffer.
+use EmptyState, Badge, RowText from "exact:content"
+use alarmStatus, requestAlarmPermission, AlarmStatus from "@exact/alarms"
+use calendarStatus, CalendarStatus from "@exact/calendar"
+use getCurrentPosition, geolocationStatus, GeolocationPosition, GeolocationStatus from "@exact/geolocation"
+use registerPeriodicSync, backgroundSyncStatus, periodicsync, BackgroundSyncStatus from "@exact/background"
+use notificationStatus, requestNotificationPermission, NotificationStatus from "@exact/notifications"
+
+routes nav
+  home "/"
+    event "/event/:key"
+    settings "/settings"
+      calendars "/settings/calendars"
+
+shape Time
+  epochAtZero: number
+  utcOffset: number
+
+// One occurrence. `rule` is why it rings or not: "one" (this occurrence was set by
+// hand), "series" (its whole series was), "auto" (it has a location) or "none".
+shape Ev
+  key: string
+  series: string
+  title: string
+  start: number
+  end: number
+  allDay: bool
+  location: string
+  recurring: bool
+  on: bool
+  seriesOn: bool
+  rule: string
+  travelMin: number
+  travelFrom: string
+  manual: string
+  leaveAt: number
+  missed: bool
+  scheduled: bool
+
+shape Day
+  key: string
+  at: number
+  events: Ev[]
+
+shape Agenda
+  demo: bool
+  access: string
+  days: Day[]
+  alarmDays: Day[]
+  dirty: bool
+  sig: string
+  count: number
+  nextAt: number
+  nextTitle: string
+
+// The phone's calendars under their accounts. An account turned off takes its calendars with it.
+shape Cal
+  id: string
+  title: string
+  color: string
+  on: bool
+
+shape Account
+  name: string
+  on: bool
+  calendars: Cal[]
+
+shape Calendars
+  accounts: Account[]
+  total: number
+  shown: number
+
+shape Settings
+  bufferMin: number
+  snoozeMin: number
+  sound: string
+  defaultTravelMin: number
+  mode: string
+  auto: bool
+  homeSet: bool
+  homeLabel: string
+  customSound: bool
+
+shape Reply
+  ok: bool
+  error: string
+
+shape SyncReply
+  ok: bool
+  scheduled: number
+  cancelled: number
+  waiting: number
+  error: string
+
+fn clock(ms: number, offset: number): string = formatTime(ms, offset, "short")
+fn travelLabel(e: Ev): string = e.travelFrom == "maps" ? `${e.travelMin} min by Maps` : e.travelFrom == "manual" ? `${e.travelMin} min, set by you` : e.travelFrom == "pending" ? "Estimating…" : e.travelMin == 0 ? "None" : `${e.travelMin} min, the default`
+fn whyLabel(e: Ev): string = e.rule == "auto" ? "On because this event has a location." : e.rule == "series" ? "Set for every event in this series." : e.rule == "one" ? "Set for this event only." : ""
+fn modeLabel(m: string): string = m == "walk" ? "Walking" : m == "transit" ? "Transit" : "Driving"
+
+component EventAlarm
+  state now = 0
+  state filter = "all" persist
+  state draftAddress = ""
+  resource time = exactTime() as shape Time
+  resource alarmState = alarmStatus() as shape AlarmStatus
+  resource calState = calendarStatus() as shape CalendarStatus
+  resource geo = geolocationStatus() as shape GeolocationStatus else empty()
+  resource notif = notificationStatus() as shape NotificationStatus else empty()
+  resource background = backgroundSyncStatus() as shape BackgroundSyncStatus else empty()
+  resource cfg = loadSettings() as shape Settings else empty(bufferMin=10, snoozeMin=5, sound="default", defaultTravelMin=20, mode="drive", auto=true)
+  // Asked again every five minutes, when the calendar changes, and when a permission does.
+  derive bucket = floor((time.epochAtZero + now) / 300000) * 300000
+  resource agenda = loadAgenda(bucket, time.utcOffset, calState.available, calState.state, alarmState.available, alarmState.state) as shape Agenda else empty(access="prompt")
+  // Asked with the agenda, so an account added in iOS Settings is listed.
+  resource cals = loadCalendars(calState.available, calState.state, bucket) as shape Calendars else empty()
+  mutation synced as shape SyncReply refreshes agenda, cals
+  mutation picked as shape Reply refreshes cals, agenda
+  mutation ruled as shape Reply refreshes agenda
+  mutation saved as shape Reply refreshes cfg, agenda
+  mutation homed as shape Reply refreshes cfg, agenda then afterHome
+  mutation connected as shape Reply refreshes agenda
+  mutation asked as shape AlarmStatus
+  mutation notifAsked as shape NotificationStatus
+  mutation located as shape GeolocationPosition then arrived
+  derive shown = time.epochAtZero + now
+  derive days = filter == "alarms" ? agenda.alarmDays : agenda.days
+  derive alarmsOff = alarmState.available and alarmState.state == "denied"
+  derive alarmsAsk = alarmState.available and alarmState.state == "prompt"
+  derive homeError = match homed { case some(r) => r.error, case none => "" }
+
+  task tick mount
+    every(30000, step)
+  // The alarms follow the plan: a sync runs whenever what is set differs from it.
+  task autosync when agenda.dirty and not pending(synced) key=agenda.sig
+    after(400, runSync)
+  task boot mount
+    after(1500, register)
+
+  action step
+    now = performanceNow()
+  action register
+    if background.available and background.periodic
+      registerPeriodicSync(tag="refresh", minInterval=900000)
+  action runSync
+    send synced = syncAlarms(time.epochAtZero + performanceNow(), time.utcOffset, calState.available, alarmState.available, alarmState.state, false, false)
+  // The button's and the pull's: iOS fetches the calendar accounts, the calendar is read
+  // again, and the alarms follow it.
+  action refresh
+    if not pending(synced)
+      send synced = syncAlarms(time.epochAtZero + performanceNow(), time.utcOffset, calState.available, alarmState.available, alarmState.state, false, true)
+  // A background wake: the calendar is read again and the alarms follow it, as when open.
+  action wake(tag: string)
+    send synced = syncAlarms(time.epochAtZero + performanceNow(), time.utcOffset, calState.available, alarmState.available, alarmState.state, true, false)
+  action follow(url: string)
+    nav = go(nav, url)
+  action back
+    nav = back(nav)
+  action openSettings
+    draftAddress = ""
+    nav = push(nav, path("settings"))
+  action pickFilter(f: string)
+    filter = f
+  action connectCalendar
+    send connected = connectCalendar()
+  action askAlarms
+    send asked = requestAlarmPermission()
+  action askNotify
+    send notifAsked = requestNotificationPermission()
+  action systemSettings
+    openURL("app-settings:")
+  action setOne(key: string, series: string, on: bool)
+    send ruled = setRule(key, series, "one", on)
+  action setSeries(key: string, series: string, on: bool)
+    send ruled = setRule(key, series, "series", on)
+  action setTravel(series: string, v: string)
+    send ruled = setTravel(series, v)
+  action setCalendar(id: string, on: bool)
+    send picked = setCalendar(id, on)
+  action setAccount(name: string, on: bool)
+    send picked = setAccount(name, on)
+  action setBuffer(v: string)
+    send saved = saveSetting("bufferMin", v)
+  action setSnooze(v: string)
+    send saved = saveSetting("snoozeMin", v)
+  action setSound(v: string)
+    send saved = saveSetting("sound", v)
+  action setDefaultTravel(v: string)
+    send saved = saveSetting("defaultTravelMin", v)
+  action setMode(v: string)
+    send saved = saveSetting("mode", v)
+  action setAuto(on: bool)
+    send saved = saveSetting("auto", on ? "1" : "0")
+  action editAddress(v: string)
+    draftAddress = v
+  action findAddress
+    if draftAddress.trim() != "" and not pending(homed)
+      send homed = setHomeAddress(draftAddress.trim())
+  action useLocation
+    send located = getCurrentPosition(maximumAge=600000, timeout=15000)
+  action arrived
+    match located
+      case some(p)
+        send homed = setHomeHere(p.coords.latitude, p.coords.longitude)
+      case none
+        draftAddress = draftAddress
+  action afterHome
+    if homeError == ""
+      draftAddress = ""
+
+  view
+    main navigationKey=`${top(nav).id}` navigationBack="back" navigate=follow periodicsync=wake testId="app" width="100%" height="100%"
+      for e in stack(nav) key=e.id
+        if e.name == "home"
+          column navigationKey=`${e.id}` navigationScroll="agenda" position="absolute" inset=0
+            display="flex" flex-direction="column"
+            header display="flex" align-items="center" padding="8px 16px"
+              text "Event Alarm" role="heading" aria-level=1 flex=1
+              button press=refresh disabled=pending(synced) aria-label="Refresh Calendar" testId="refresh"
+                image "symbol:refresh"
+              button press=openSettings aria-label="Settings" testId="open-settings"
+                image "symbol:settings"
+            list id="agenda" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0 refresh=refresh refreshing=pending(synced)
+              // What still stands between the calendar and a ringing alarm.
+              if agenda.access != "ok" or alarmsAsk or alarmsOff or not cfg.homeSet
+                section
+                  header
+                    text "Set Up"
+                  if agenda.access == "prompt"
+                    button press=connectCalendar testId="allow-calendar"
+                      text "Allow Calendar Access"
+                  if agenda.access == "denied"
+                    row
+                      text "Calendar access is off." flex=1 testId="calendar-denied"
+                    button press=systemSettings testId="calendar-settings"
+                      text "Open Settings"
+                  if alarmsAsk
+                    button press=askAlarms testId="allow-alarms"
+                      text "Allow Alarms"
+                  if alarmsOff
+                    row
+                      text "Alarms are turned off for Event Alarm." flex=1 testId="alarms-denied"
+                    button press=systemSettings testId="alarm-settings"
+                      text "Open Settings"
+                  if not cfg.homeSet
+                    button press=openSettings testId="set-home"
+                      text "Set Where You Leave From"
+                  footer
+                    text (cfg.homeSet ? "" : `Until you set it, travel time is ${cfg.defaultTravelMin} min.`) testId="setup-note"
+              if agenda.demo
+                section
+                  row
+                    text "These are sample events: this device has no calendar." color="-exact-secondary-label" flex=1 testId="demo-note"
+              section
+                row role="radiogroup" aria-label="Show"
+                  button role="radio" aria-checked=(filter == "all") press=pickFilter("all") testId="show-all" flex=1
+                    text "All"
+                  button role="radio" aria-checked=(filter == "alarms") press=pickFilter("alarms") testId="show-alarms" flex=1
+                    text "Alarms"
+                if agenda.count > 0
+                  RowText(title="Next alarm", detail=agenda.nextTitle, value=some(formatDay(agenda.nextAt, shown, time.utcOffset, "day-time")))
+                footer
+                  text (agenda.count == 0 ? "No alarms are planned in the next two weeks." : `${agenda.count} ${agenda.count == 1 ? "alarm" : "alarms"} in the next two weeks.`) testId="summary"
+              for d in days key=d.key
+                section
+                  header
+                    text formatDay(d.at, shown, time.utcOffset, "day") testId=`day-${d.key}`
+                  for ev in d.events key=ev.key
+                    link href=path("event", ev.key) testId=`ev-${ev.key}`
+                      column flex=1 min-width=0 gap=2
+                        text ev.title
+                        text (ev.allDay ? "All day" : ev.location == "" ? clock(ev.start, time.utcOffset) : `${clock(ev.start, time.utcOffset)} · ${ev.location}`) font="-exact-footnote" color="-exact-secondary-label"
+                      if ev.on
+                        Badge(label=(ev.missed ? "Leave now" : `Leave ${clock(ev.leaveAt, time.utcOffset)}`), tint=(ev.missed ? some("-exact-system-orange") : none))
+                      image "symbol:forward-chevron"
+              if days.length == 0 and not pending(agenda)
+                section
+                  row
+                    text (filter == "alarms" ? "No event has an alarm yet. Open an event to turn its alarm on." : agenda.access == "ok" ? "No events in the next two weeks." : "Your events appear here once the calendar is allowed.") color="-exact-secondary-label" flex=1 testId="none"
+        if e.name == "event"
+          column navigationKey=`${e.id}` navigationScroll="event-detail" position="absolute" inset=0
+            display="flex" flex-direction="column"
+            header display="flex" align-items="center" padding="8px 16px"
+              text (match first(agenda.days.map(d => d.events).flat().filter(x => x.key == e.params.key)) { case some(x) => x.title, case none => "Event" }) role="heading" aria-level=2 testId="event-title"
+            list id="event-detail" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+              for ev in agenda.days.map(d => d.events).flat().filter(x => x.key == e.params.key) key=ev.key
+                EventSections(ev=ev, offset=time.utcOffset, shown=shown, bufferMin=cfg.bufferMin, canRing=alarmState.available, setOne=setOne(ev.key, ev.series), setSeries=setSeries(ev.key, ev.series), setTravel=setTravel(ev.series))
+              if agenda.days.map(d => d.events).flat().filter(x => x.key == e.params.key).length == 0 and not pending(agenda)
+                section
+                  row
+                    text "This event is no longer in the next two weeks." color="-exact-secondary-label" flex=1 testId="event-gone"
+        if e.name == "settings"
+          column navigationKey=`${e.id}` navigationScroll="settings-form" position="absolute" inset=0
+            display="flex" flex-direction="column"
+            header display="flex" align-items="center" padding="8px 16px"
+              text "Settings" role="heading" aria-level=2 flex=1 testId="settings-title"
+            list id="settings-form" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+              section
+                header
+                  text "Leaving From"
+                row
+                  text (cfg.homeSet ? cfg.homeLabel : "Not set") flex=1 testId="home-label"
+                if geo.available and geo.state != "denied"
+                  button press=useLocation disabled=(pending(located) or pending(homed)) testId="use-location"
+                    text (pending(located) ? "Finding You…" : "Use Current Location")
+                row gap=8 align-items="center"
+                  input value=draftAddress input=editAddress submit=findAddress placeholder="Or type an address" aria-label="Address"
+                    autocomplete="street-address" testId="address" flex=1 min-width=0
+                  button press=findAddress disabled=(draftAddress.trim() == "" or pending(homed)) testId="find-address"
+                    text "Set"
+                footer
+                  text (homeError != "" and not pending(homed) ? homeError : failed(located) ? "Your location could not be read. Type an address instead." : "Travel time is estimated from here to each event's location.") testId="home-note"
+              section
+                link href=path("calendars") testId="open-calendars"
+                  text "Calendars" flex=1
+                  text (cals.total == 0 ? "" : cals.shown == cals.total ? "All" : `${cals.shown} of ${cals.total}`) color="-exact-secondary-label" testId="calendars-shown"
+                  image "symbol:forward-chevron"
+                footer
+                  text "The calendars whose events are shown and can ring."
+              section
+                header
+                  text "Travel"
+                row
+                  text "Getting there"
+                  select value=cfg.mode change=setMode aria-label="Getting there" testId="mode"
+                    option "Driving" value="drive"
+                    option "Walking" value="walk"
+                    option "Transit" value="transit"
+                row
+                  text "Default travel time"
+                  select value=`${cfg.defaultTravelMin}` change=setDefaultTravel aria-label="Default travel time" testId="default-travel"
+                    for m in [0, 5, 10, 15, 20, 30, 45, 60, 90] key=m
+                      option `${m} min` value=`${m}`
+                footer
+                  text "The default is used when Maps cannot estimate the trip."
+              section
+                header
+                  text "Alarm"
+                row
+                  text "Time to get ready"
+                  select value=`${cfg.bufferMin}` change=setBuffer aria-label="Time to get ready" testId="buffer"
+                    for m in [0, 5, 10, 15, 20, 30, 45, 60] key=m
+                      option `${m} min` value=`${m}`
+                row
+                  text "Snooze"
+                  select value=`${cfg.snoozeMin}` change=setSnooze aria-label="Snooze" testId="snooze"
+                    for m in [1, 2, 5, 9, 10, 15] key=m
+                      option `${m} min` value=`${m}`
+                row
+                  text "Sound"
+                  select value=cfg.sound change=setSound aria-label="Sound" testId="sound"
+                    option "Default" value="default"
+                    option "Bell" value="bell"
+                    option "Chime" value="chime"
+                    option "Digital" value="digital"
+                    option "Rising" value="rising"
+                    if cfg.customSound
+                      option "Lucia" value="custom"
+                footer
+                  text "An alarm rings at the event's start, minus travel time, minus the time to get ready."
+              section
+                header
+                  text "Automatic"
+                row
+                  text "Events with a location"
+                  input type="checkbox" switch checked=cfg.auto change=setAuto aria-label="Events with a location" testId="auto"
+                footer
+                  text "Every event that has a location gets an alarm. Any event can be turned on or off by hand."
+              if notif.available
+                section
+                  header
+                    text "Calendar Changes"
+                  if notif.state == "prompt"
+                    button press=askNotify testId="allow-notifications"
+                      text "Allow Notifications"
+                  else
+                    row
+                      text "Notifications"
+                      text (notif.state == "granted" ? "On" : "Off") color="-exact-secondary-label" testId="notifications-state"
+                  footer
+                    text "Alarms follow your calendar in the background, for the next two weeks. A notification tells you if one could not be set."
+        if e.name == "calendars"
+          column navigationKey=`${e.id}` navigationScroll="calendar-list" position="absolute" inset=0
+            display="flex" flex-direction="column"
+            header display="flex" align-items="center" padding="8px 16px"
+              text "Calendars" role="heading" aria-level=2 flex=1 testId="calendars-title"
+            list id="calendar-list" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
+              for a in cals.accounts key=a.name
+                section
+                  header
+                    text a.name
+                  row
+                    text "Use This Account"
+                    input type="checkbox" switch checked=a.on change=setAccount(a.name) aria-label=`Use ${a.name}` testId=`account-${a.name}`
+                  if a.on
+                    for c in a.calendars key=c.id
+                      row gap=10 align-items="center"
+                        box width=12 height=12 border-radius=6 flex-shrink=0 background-color=c.color
+                        text c.title flex=1 min-width=0
+                        input type="checkbox" switch checked=c.on change=setCalendar(c.id) aria-label=c.title testId=`cal-${c.id}`
+                  footer
+                    text (a.on ? "" : "Events from this account are not shown and ring no alarm.") testId=`account-note-${a.name}`
+              section
+                if cals.total == 0 and not pending(cals)
+                  row
+                    text "Your calendars appear here once the calendar is allowed." color="-exact-secondary-label" flex=1 testId="no-calendars"
+                footer
+                  text (agenda.demo ? "These are sample calendars: this device has none." : "A calendar that is not listed is not on this iPhone. Add its account in the Settings app, under Calendar, then Calendar Accounts.") testId="calendars-note"
+
+// One event: its alarm, how the leave time is made up, and when and where it is.
+component EventSections
+  props
+    ev: Ev
+    offset: number
+    shown: number
+    bufferMin: number
+    canRing: bool
+    setOne: action
+    setSeries: action
+    setTravel: action
+  view
+    section
+      row
+        text (ev.recurring ? "Alarm for this event" : "Alarm")
+        input type="checkbox" switch checked=ev.on change=setOne disabled=ev.allDay aria-label="Alarm" testId="alarm-on"
+      if ev.recurring
+        row
+          text "Every event in this series"
+          input type="checkbox" switch checked=ev.seriesOn change=setSeries disabled=ev.allDay aria-label="Every event in this series" testId="series-on"
+      footer
+        text (ev.allDay ? "An all-day event has no time to leave for." : ev.on ? whyLabel(ev) : "") testId="why"
+    if ev.on
+      section
+        header
+          text "Time to Leave"
+        row
+          text "Alarm rings"
+          text (ev.missed ? "Time has passed" : formatDay(ev.leaveAt, shown, offset, "day-time")) color="-exact-secondary-label" testId="leave-at"
+        row
+          text "Travel time"
+          select value=ev.manual change=setTravel aria-label="Travel time" testId="travel"
+            option "Automatic" value="auto"
+            for m in [0, 5, 10, 15, 20, 30, 45, 60, 90, 120] key=m
+              option `${m} min` value=`${m}`
+        row
+          text "Estimate"
+          text travelLabel(ev) color="-exact-secondary-label" testId="travel-label"
+        row
+          text "Time to get ready"
+          text `${bufferMin} min` color="-exact-secondary-label" testId="buffer-label"
+        footer
+          text (not canRing ? "This device has no alarms. They ring on an iPhone." : ev.scheduled ? "The alarm is set on this iPhone and rings on a paired Apple Watch." : ev.missed ? "" : "The alarm is not set yet.") testId="set-note"
+    section
+      header
+        text "Event"
+      row
+        text "Starts"
+        text (ev.allDay ? formatDay(ev.start, shown, offset, "day") : formatDay(ev.start, shown, offset, "day-time")) color="-exact-secondary-label" testId="starts"
+      if ev.location != ""
+        row
+          text ev.location flex=1 min-width=0 testId="where"

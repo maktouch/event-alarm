@@ -1,0 +1,16 @@
+{
+  "name": "event-alarm",
+  "private": true,
+  "scripts": {
+    "build": "bun exact.mjs web-build --out dist",
+    "start": "bun exact.mjs serve dist"
+  },
+  "dependencies": {
+    "@exact/alarms": "file:/Users/maktouch/Developer/exact/packages/alarms",
+    "@exact/calendar": "file:/Users/maktouch/Developer/exact/packages/calendar",
+    "@exact/background": "file:/Users/maktouch/Developer/exact/packages/background",
+    "@exact/notifications": "file:/Users/maktouch/Developer/exact/packages/notifications",
+    "@exact/geocoding": "file:/Users/maktouch/Developer/exact/packages/geocoding",
+    "@exact/geolocation": "file:/Users/maktouch/Developer/exact/packages/geolocation"
+  }
+}
