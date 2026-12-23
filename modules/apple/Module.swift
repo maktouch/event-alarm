@@ -4,6 +4,11 @@
 import Foundation
 
 final class Native: ExactModule {
+    /// AlarmKit's word that an alarm changed, passed on from the first time the alarms are asked for.
+    private var alarmUpdates: Task<Void, Never>?
+
+    override func destroy() { alarmUpdates?.cancel() }
+
     override func call(_ request: [String: Any]) throws -> [String: Any] {
         switch request["op"] as? String {
         case "status": return ["maps": !context.agent, "customSound": Sounds.has("custom")]
@@ -14,6 +19,7 @@ final class Native: ExactModule {
     override func later(_ request: [String: Any], reply: ExactReply) {
         let op = request["op"] as? String ?? ""
         if op.hasPrefix("alarms.") {
+            if alarmUpdates == nil { alarmUpdates = Alarms.updates(context: context) }
             Alarms.answer(op, request, context: context, reply: reply)
         } else if op == "sound.preview" {
             Sounds.preview(request, context: context, reply: reply)

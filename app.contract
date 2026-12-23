@@ -20,6 +20,8 @@ shape Time
 
 // One occurrence. `rule` is why it rings or not: "one" (this occurrence was set by
 // hand), "series" (its whole series was), "auto" (it has a location) or "none".
+// `fromId` names the place this occurrence alone leaves from ("": where every event does),
+// `fromLabel` the place it leaves from either way.
 shape Ev
   key: string
   series: string
@@ -35,6 +37,8 @@ shape Ev
   travelMin: number
   travelFrom: string
   manual: string
+  fromId: string
+  fromLabel: string
   leaveAt: number
   missed: bool
   scheduled: bool
@@ -72,6 +76,11 @@ shape Calendars
   total: number
   shown: number
 
+// A place an event can be set to leave from.
+shape Place
+  id: string
+  label: string
+
 shape Settings
   bufferMin: number
   snoozeMin: number
@@ -82,6 +91,18 @@ shape Settings
   homeSet: bool
   homeLabel: string
   customSound: bool
+  places: Place[]
+
+// An alarm the person snoozed: `until` is when it rings again (0: not known), `paused` a
+// countdown that is held.
+shape Snoozed
+  tag: string
+  title: string
+  until: number
+  paused: bool
+
+shape Page
+  visibilityState: string
 
 shape Reply
   ok: bool
@@ -95,7 +116,7 @@ shape SyncReply
   error: string
 
 fn clock(ms: number, offset: number): string = formatTime(ms, offset, "short")
-fn travelLabel(e: Ev): string = e.travelFrom == "maps" ? `${e.travelMin} min by Maps` : e.travelFrom == "manual" ? `${e.travelMin} min, set by you` : e.travelFrom == "pending" ? "Estimating…" : e.travelMin == 0 ? "None" : `${e.travelMin} min, the default`
+fn travelLabel(e: Ev): string = e.travelFrom == "maps" ? `${e.travelMin} min by Maps` : e.travelFrom == "estimate" ? `${e.travelMin} min, estimated` : e.travelFrom == "manual" ? `${e.travelMin} min, set by you` : e.travelFrom == "pending" ? "Estimating…" : e.travelMin == 0 ? "None" : `${e.travelMin} min, the default`
 fn whyLabel(e: Ev): string = e.rule == "auto" ? "On because this event has a location." : e.rule == "series" ? "Set for every event in this series." : e.rule == "one" ? "Set for this event only." : ""
 fn modeLabel(m: string): string = m == "walk" ? "Walking" : m == "transit" ? "Transit" : "Driving"
 
@@ -103,7 +124,12 @@ component EventAlarm
   state now = 0
   state filter = "all" persist
   state draftAddress = ""
+  // An event's own place to leave from: the address being typed, and the event it is for
+  // ("": the place in Settings), so a position that arrives goes to the one that asked.
+  state draftFrom = ""
+  state fromKey = ""
   resource time = exactTime() as shape Time
+  resource page = exactPage() as shape Page
   resource alarmState = alarmStatus() as shape AlarmStatus
   resource calState = calendarStatus() as shape CalendarStatus
   resource geo = geolocationStatus() as shape GeolocationStatus else empty()
@@ -115,11 +141,17 @@ component EventAlarm
   resource agenda = loadAgenda(bucket, time.utcOffset, calState.available, calState.state, alarmState.available, alarmState.state) as shape Agenda else empty(access="prompt")
   // Asked with the agenda, so an account added in iOS Settings is listed.
   resource cals = loadCalendars(calState.available, calState.state, bucket) as shape Calendars else empty()
-  mutation synced as shape SyncReply refreshes agenda, cals
+  // A snooze is ended here: asked every half minute, when the app comes back to the front, and
+  // when AlarmKit says an alarm changed.
+  derive beat = floor((time.epochAtZero + now) / 30000) * 30000
+  resource snoozed = loadSnoozed(alarmState.available and alarmState.state == "granted", beat, page.visibilityState) as shape Snoozed[] else empty()
+  mutation stopped as shape Reply refreshes snoozed, agenda
+  mutation synced as shape SyncReply refreshes agenda, cals, snoozed
   mutation picked as shape Reply refreshes cals, agenda
   mutation ruled as shape Reply refreshes agenda
   mutation saved as shape Reply refreshes cfg, agenda
   mutation homed as shape Reply refreshes cfg, agenda then afterHome
+  mutation placed as shape Reply refreshes agenda, cfg then afterPlaced
   mutation connected as shape Reply refreshes agenda
   mutation asked as shape AlarmStatus
   mutation notifAsked as shape NotificationStatus
@@ -128,7 +160,9 @@ component EventAlarm
   derive days = filter == "alarms" ? agenda.alarmDays : agenda.days
   derive alarmsOff = alarmState.available and alarmState.state == "denied"
   derive alarmsAsk = alarmState.available and alarmState.state == "prompt"
+  derive stopError = match stopped { case some(r) => r.error, case none => "" }
   derive homeError = match homed { case some(r) => r.error, case none => "" }
+  derive placedError = match placed { case some(r) => r.error, case none => "" }
 
   task tick mount
     every(30000, step)
@@ -154,6 +188,8 @@ component EventAlarm
   action wake(tag: string)
     send synced = syncAlarms(time.epochAtZero + performanceNow(), time.utcOffset, calState.available, alarmState.available, alarmState.state, true, false)
   action follow(url: string)
+    draftFrom = ""
+    fromKey = ""
     nav = go(nav, url)
   action back
     nav = back(nav)
@@ -170,6 +206,9 @@ component EventAlarm
     send notifAsked = requestNotificationPermission()
   action systemSettings
     openURL("app-settings:")
+  action stopAlarm(tag: string)
+    if not pending(stopped)
+      send stopped = stopAlarm(tag)
   action setOne(key: string, series: string, on: bool)
     send ruled = setRule(key, series, "one", on)
   action setSeries(key: string, series: string, on: bool)
@@ -198,13 +237,32 @@ component EventAlarm
     if draftAddress.trim() != "" and not pending(homed)
       send homed = setHomeAddress(draftAddress.trim())
   action useLocation
+    fromKey = ""
     send located = getCurrentPosition(maximumAge=600000, timeout=15000)
   action arrived
     match located
       case some(p)
-        send homed = setHomeHere(p.coords.latitude, p.coords.longitude)
+        if fromKey == ""
+          send homed = setHomeHere(p.coords.latitude, p.coords.longitude)
+        else
+          send placed = setFromHere(fromKey, p.coords.latitude, p.coords.longitude)
       case none
         draftAddress = draftAddress
+  action editFrom(v: string)
+    draftFrom = v
+  action findFrom(key: string)
+    if draftFrom.trim() != "" and not pending(placed)
+      fromKey = key
+      send placed = setFromAddress(key, draftFrom.trim())
+  action fromHere(key: string)
+    fromKey = key
+    send located = getCurrentPosition(maximumAge=600000, timeout=15000)
+  action pickFrom(key: string, id: string)
+    fromKey = key
+    send placed = setFromPlace(key, id)
+  action afterPlaced
+    if placedError == ""
+      draftFrom = ""
   action afterHome
     if homeError == ""
       draftAddress = ""
@@ -222,6 +280,20 @@ component EventAlarm
               button press=openSettings aria-label="Settings" testId="open-settings"
                 image "symbol:settings"
             list id="agenda" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0 refresh=refresh refreshing=pending(synced)
+              // A snoozed alarm rings again by itself: this is where it is ended instead.
+              if snoozed.length > 0
+                section
+                  header
+                    text "Snoozed"
+                  for s in snoozed key=s.tag
+                    row gap=8 align-items="center"
+                      column flex=1 min-width=0 gap=2
+                        text s.title testId=`snoozed-${s.tag}`
+                        text (s.paused ? "Paused" : s.until > 0 ? `Rings again at ${clock(s.until, time.utcOffset)}` : "Rings again soon") font="-exact-footnote" color="-exact-secondary-label" testId=`snoozed-until-${s.tag}`
+                      button press=stopAlarm(s.tag) disabled=pending(stopped) buttonStyle="bordered" testId=`stop-${s.tag}`
+                        text "Stop"
+                  footer
+                    text (stopError != "" and not pending(stopped) ? stopError : "Stop ends the alarm: it does not ring again.") testId="snoozed-note"
               // What still stands between the calendar and a ringing alarm.
               if agenda.access != "ok" or alarmsAsk or alarmsOff or not cfg.homeSet
                 section
@@ -286,6 +358,28 @@ component EventAlarm
             list id="event-detail" appearance="auto" listStyle="inset-grouped" flex=1 min-height=0
               for ev in agenda.days.map(d => d.events).flat().filter(x => x.key == e.params.key) key=ev.key
                 EventSections(ev=ev, offset=time.utcOffset, shown=shown, bufferMin=cfg.bufferMin, canRing=alarmState.available, setOne=setOne(ev.key, ev.series), setSeries=setSeries(ev.key, ev.series), setTravel=setTravel(ev.series))
+                  // Where this one event leaves from, when it is not where every other does: a
+                  // meeting on a trip. A travel time set by hand needs no place.
+                  if ev.on and ev.location != "" and ev.manual == "auto"
+                    section
+                      header
+                        text "Leaving From"
+                      row
+                        text "This event"
+                        select value=ev.fromId change=pickFrom(ev.key) aria-label="Leaving from" testId="from"
+                          option (cfg.homeSet ? cfg.homeLabel : "Not set") value=""
+                          for p in cfg.places key=p.id
+                            option p.label value=p.id
+                      if geo.available and geo.state != "denied"
+                        button press=fromHere(ev.key) disabled=(pending(located) or pending(placed)) testId="from-here"
+                          text (pending(located) and fromKey == ev.key ? "Finding You…" : "Use Current Location")
+                      row gap=8 align-items="center"
+                        input value=draftFrom input=editFrom submit=findFrom(ev.key) placeholder="Or type an address" aria-label="Address to leave from"
+                          autocomplete="street-address" testId="from-address" flex=1 min-width=0
+                        button press=findFrom(ev.key) disabled=(draftFrom.trim() == "" or pending(placed)) testId="from-set"
+                          text "Set"
+                      footer
+                        text (fromKey == ev.key and placedError != "" and not pending(placed) ? placedError : fromKey == ev.key and failed(located) ? "Your location could not be read. Type an address instead." : ev.fromId != "" ? `Only this event leaves from ${ev.fromLabel}.` : "A place set here is for this event only.") testId="from-note"
               if agenda.days.map(d => d.events).flat().filter(x => x.key == e.params.key).length == 0 and not pending(agenda)
                 section
                   row
@@ -419,6 +513,7 @@ component EventSections
     setOne: action
     setSeries: action
     setTravel: action
+  slot
   view
     section
       row
@@ -451,6 +546,7 @@ component EventSections
           text `${bufferMin} min` color="-exact-secondary-label" testId="buffer-label"
         footer
           text (not canRing ? "This device has no alarms. They ring on an iPhone." : ev.scheduled ? "The alarm is set on this iPhone and rings on a paired Apple Watch." : ev.missed ? "" : "The alarm is not set yet.") testId="set-note"
+    children
     section
       header
         text "Event"

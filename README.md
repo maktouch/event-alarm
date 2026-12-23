@@ -13,6 +13,8 @@ An alarm rings at **the event's start, minus travel time, minus the time to get 
 - Travel time is Apple Maps' estimate from where you leave from to the event's location, for
   the hour you would arrive. A series can take a travel time set by hand. With no estimate, the
   default in Settings is used.
+- One event can leave from a place of its own (the event, Leaving From): a meeting on a trip is
+  timed from the hotel, not from home. The place is then offered to every other event.
 - Built on [Exact](https://github.com/expo/exact): one `app.contract` for the screens, `app.ts`
   for the data.
 
@@ -54,12 +56,14 @@ plans. Alarms ring on an iPhone.
 
 | Command | What it covers |
 |---|---|
-| `bun exact.mjs verify` | The planning, on sample events in a browser: leave times, rules for one event and a series, travel set by hand, calendars and accounts turned off, settings |
+| `bun exact.mjs verify` | The planning, on sample events in a browser: leave times, rules for one event and a series, travel set by hand, an event leaving from its own place, calendars and accounts turned off, settings |
 | `bun exact.mjs verify ios` | The app on a simulator up to its permission prompts, which a test cannot answer, and its settings |
-| `bun ios-check.mjs` | A simulator with both permissions given: calendar events become alarms, and a background wake reads the calendar and changes alarms with the app closed |
+| `bun ios-check.mjs` | A simulator with both permissions given: calendar events become alarms, an event leaves from where the person is, a snoozed alarm is listed and stopped, and a background wake reads the calendar and changes alarms with the app closed |
 
-Under Exact's test driver the alarms are `Alarms.swift`'s own records, never AlarmKit's. So
-an alarm that rings, Snooze, and the Apple Watch are checked on a phone, by hand.
+Under Exact's test driver the alarms are `Alarms.swift`'s own records, never AlarmKit's (an
+alarm whose time has passed stands in for a snoozed one, for as long as its snooze). So an
+alarm that rings, Snooze, Stop on a snoozed alarm, and the Apple Watch are checked on a
+phone, by hand.
 
 A phone build needs a development provisioning profile on this Mac for
 `com.maktouch.eventalarm` and one for `com.maktouch.eventalarm.widgets` (the Live Activity
@@ -81,6 +85,11 @@ draws the countdown after Snooze; `Alarms.swift` uses that package's metadata ty
 pair up. If an alarm cannot be set in the background, one notification says so.
 
 Alarms already set, two weeks' worth, ring whether or not the app runs.
+
+A snoozed alarm is the person's, so a sync leaves it alone, and the countdown iOS draws for
+it on the Lock Screen has no buttons (Exact's widget extension draws none). The list
+therefore opens with a Snoozed section while one counts down: the event, when it rings
+again, and Stop, which ends the alarm.
 
 The app reads the copy of the calendar iOS keeps on the phone. An event added elsewhere
 (Google Calendar on the web, say) reaches that copy when iOS next fetches the account.

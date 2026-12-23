@@ -12,10 +12,16 @@
 // - AlarmKit reads back an alarm's id, schedule and state, not its title, so a record
 //   per tag in the app's defaults keeps the id, the time, the snooze and the title.
 //   A record whose alarm AlarmKit no longer has is dropped at the next list.
+// - A snoozed alarm is the person's: a sync leaves it alone. Its countdown's Live Activity
+//   has no buttons, so the app lists it (`state`, and `until`, the time it rings again) and
+//   `alarms.cancel` is how the person ends it there. `updates` tells the app when AlarmKit
+//   says an alarm changed, so the list is read again as one rings, is snoozed or ends.
 // - Under the agent nothing reaches AlarmKit: the records are a file in the drive's
-//   scratch data, every alarm is `scheduled`, and one whose time has passed is gone.
+//   scratch data. An alarm is `scheduled` until its time, then `countdown` (as if the
+//   person had pressed Snooze) for its snooze, and then it is gone.
 import Foundation
 #if os(iOS)
+import ActivityKit
 import AlarmKit
 import ExactPkg_alarms
 import SwiftUI
@@ -68,15 +74,28 @@ enum Alarms {
         reply.send(["ok": true, "supported": false, "authorized": false, "alarms": [Any]()])
     }
 
+    /// A task that says `alarms` changed whenever AlarmKit reports that an alarm did, for as
+    /// long as it is kept: nil where there is no AlarmKit, and under the agent.
+    static func updates(context: ExactModuleContext) -> Task<Void, Never>? {
+        if context.agent { return nil }
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            return Task { for await _ in AlarmManager.shared.alarmUpdates { context.changed("alarms") } }
+        }
+        #endif
+        return nil
+    }
+
     private static var records: [String: [String: Any]] {
         get { UserDefaults.standard.dictionary(forKey: recordsKey) as? [String: [String: Any]] ?? [:] }
         set { UserDefaults.standard.set(newValue, forKey: recordsKey) }
     }
 
     #if os(iOS)
-    /// `{ok, supported, authorized, alarms: [{tag, at, snooze, state}]}`: every alarm this
-    /// module set that AlarmKit still has. `state` is `scheduled`, `countdown` (snoozed),
-    /// `paused` or `alerting`.
+    /// `{ok, supported, authorized, alarms: [{tag, title, at, snooze, sound, state, until}]}`:
+    /// every alarm this module set that AlarmKit still has. `state` is `scheduled`,
+    /// `countdown` (snoozed), `paused` or `alerting`. `until` is when a snoozed one rings
+    /// again, as its Live Activity counts down to, or 0 when that is not known.
     @available(iOS 26.0, *)
     private static func list() -> [String: Any] {
         let manager = AlarmManager.shared
@@ -85,6 +104,12 @@ enum Alarms {
             return ["ok": true, "supported": true, "authorized": authorized, "alarms": [Any]()]
         }
         let byId = Dictionary(listed.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { a, _ in a })
+        var rings: [String: Double] = [:]
+        for activity in Activity<AlarmAttributes<ExactAlarmMetadata>>.activities {
+            if case .countdown(let countdown) = activity.content.state.mode {
+                rings[activity.content.state.alarmID.uuidString] = countdown.fireDate.timeIntervalSince1970 * 1000
+            }
+        }
         lock.lock()
         defer { lock.unlock() }
         var kept = records, out: [[String: Any]] = []
@@ -103,7 +128,9 @@ enum Alarms {
             }
             var at = record["at"] as? Double ?? 0
             if case .fixed(let date)? = alarm.schedule { at = date.timeIntervalSince1970 * 1000 }
-            out.append(["tag": tag, "at": at, "snooze": record["snooze"] as? Double ?? 0, "sound": record["sound"] as? String ?? "default", "state": state])
+            out.append(["tag": tag, "title": record["title"] as? String ?? "", "at": at, "snooze": record["snooze"] as? Double ?? 0,
+                        "sound": record["sound"] as? String ?? "default", "state": state,
+                        "until": state == "countdown" ? rings[id] ?? 0 : 0])
         }
         if kept.count != records.count { records = kept }
         return ["ok": true, "supported": true, "authorized": authorized, "alarms": out]
@@ -176,11 +203,24 @@ enum Alarms {
         records[tag] = record
     }
 
+    /// Ends the alarm `tag` names whatever its state: scheduled, snoozed, or ringing (which
+    /// `stop` ends where `cancel` leaves it). `{ok: false, error: "failed"}` when AlarmKit
+    /// refused and still has the alarm: its record is kept, so it stays listed and can be
+    /// ended again.
     @available(iOS 26.0, *)
     private static func cancel(_ tag: String) -> [String: Any] {
         lock.lock()
         defer { lock.unlock() }
-        if let old = records[tag]?["id"] as? String, let id = UUID(uuidString: old) { try? AlarmManager.shared.cancel(id: id) }
+        if let old = records[tag]?["id"] as? String, let id = UUID(uuidString: old) {
+            let manager = AlarmManager.shared
+            let listed = { (try? manager.alarms)?.first(where: { $0.id == id }) }
+            var ended = (try? manager.cancel(id: id)) != nil
+            if listed()?.state == .alerting, (try? manager.stop(id: id)) != nil { ended = true }
+            if !ended, listed() != nil {
+                print("alarms: \(tag) not ended")
+                return ["ok": false, "error": "failed"]
+            }
+        }
         records[tag] = nil
         return ["ok": true]
     }
@@ -200,10 +240,14 @@ enum Alarms {
         switch op {
         case "alarms.list":
             let now = request["now"] as? Double ?? 0
-            let live = kept.filter { ($0.value["at"] as? Double ?? 0) > now }
+            let ends = { (record: [String: Any]) in (record["at"] as? Double ?? 0) + (record["snooze"] as? Double ?? 0) }
+            let live = kept.filter { ends($0.value) > now }
             if live.count != kept.count { kept = live; write() }
             let alarms = kept.sorted(by: { $0.key < $1.key }).map { tag, record -> [String: Any] in
-                ["tag": tag, "at": record["at"] ?? 0, "snooze": record["snooze"] ?? 0, "sound": record["sound"] ?? "default", "state": "scheduled"]
+                let snoozed = (record["at"] as? Double ?? 0) <= now
+                return ["tag": tag, "title": record["title"] ?? "", "at": record["at"] ?? 0, "snooze": record["snooze"] ?? 0,
+                        "sound": record["sound"] ?? "default", "state": snoozed ? "countdown" : "scheduled",
+                        "until": snoozed ? ends(record) : 0]
             }
             reply.send(["ok": true, "supported": true, "authorized": true, "alarms": alarms])
         case "alarms.set":
