@@ -1,6 +1,8 @@
 // The web has no calendar and no alarms, so its tests (`on web`) run on app.ts's sample
 // events: Boxing today and in a week, Gym six mornings, Lunch (no location), Dentist, a
-// birthday. A test cannot answer a permission prompt, so the iPhone's tests here stop at
+// birthday. It has no geocoder either, so there app.ts knows its sample places alone: 100
+// Queen St W and Airport Hotel to leave from, and the sample events' locations, with trips
+// by the straight line. A test cannot answer a permission prompt, so the iPhone's tests here stop at
 // it; tests/granted.test.contract carries on past it (README: Checks).
 epoch "2026-09-15T15:00:00Z"
 time-zone "America/Toronto"
@@ -50,6 +52,82 @@ test "an event with no location rings once turned on, and takes a travel time se
   clock data
   expect text "leave-at" == "Tomorrow at 11:50 AM"
   expect text "travel-label" == "30 min, set by you"
+
+test "one event leaves from a place of its own, the others from the usual one" on web
+  tap "open-settings"
+  clock settle
+  type "address" "100 Queen St W"
+  tap "find-address"
+  clock data
+  expect text "home-label" == "100 Queen St W"
+  clock +1000
+  clock data
+  back
+  clock settle
+  tap "ev-dentist"
+  clock settle
+  expect text "travel-label" == "9 min, estimated"
+  expect text "leave-at" == "Sep 17, 2026 at 9:11 AM"
+  expect text "from-note" == "A place set here is for this event only."
+  type "from-address" "Nowhere"
+  tap "from-set"
+  clock data
+  expect text "from-note" == "Addresses cannot be looked up on this device."
+  type "from-address" "Airport Hotel"
+  tap "from-set"
+  clock data
+  expect text "travel-label" == "Estimating…"
+  expect text "from-address" == ""
+  clock +1000
+  clock data
+  expect text "travel-label" == "56 min, estimated"
+  expect text "leave-at" == "Sep 17, 2026 at 8:24 AM"
+  expect text "from-note" == "Only this event leaves from Airport Hotel."
+  expect state synced.scheduled == 1
+  back
+  clock settle
+  tap "ev-gym-1"
+  clock settle
+  expect text "travel-label" == "9 min, estimated"
+  expect text "from-note" == "A place set here is for this event only."
+  reload
+  expect state cfg.places.0 .label == "Airport Hotel"
+  back
+  clock settle
+  tap "ev-dentist"
+  clock settle
+  expect text "leave-at" == "Sep 17, 2026 at 8:24 AM"
+
+test "a place set for one event is offered to the next, and the usual one can be taken back" on web
+  tap "open-settings"
+  clock settle
+  type "address" "100 Queen St W"
+  tap "find-address"
+  clock data
+  back
+  clock settle
+  tap "ev-dentist"
+  clock settle
+  type "from-address" "Airport Hotel"
+  tap "from-set"
+  clock data
+  back
+  clock settle
+  tap "ev-gym-1"
+  clock settle
+  type "from" "z69pn2sgh9ve"
+  clock data
+  clock +1000
+  clock data
+  expect text "travel-label" == "46 min, estimated"
+  expect text "from-note" == "Only this event leaves from Airport Hotel."
+  type "from" ""
+  clock data
+  expect text "travel-label" == "9 min, estimated"
+  expect text "from-note" == "A place set here is for this event only."
+  type "travel" "30"
+  clock data
+  expect tree missing "from"
 
 test "the time to get ready moves every alarm; automatic off leaves only those set by hand" on web
   tap "open-settings"
